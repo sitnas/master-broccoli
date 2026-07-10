@@ -1,0 +1,40 @@
+// backend/src/modules/host-companies/host-companies.controller.ts
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, UseGuards } from '@nestjs/common';
+import { IsString, MinLength } from 'class-validator';
+import { JwtAuthGuard } from '../../core/auth/jwt-auth.guard';
+import { ModuleAccessGuard } from '../../core/permissions/module-access.guard';
+import { RequirePermission } from '../../core/permissions/require-permission.decorator';
+import { HostCompaniesService } from './host-companies.service';
+
+class CreateHostCompanyDto {
+  @IsString() @MinLength(2) name!: string;
+  @IsString() gdprDocumentKey!: string; // OBBLIGATORIO: nessuna azienda senza GDPR
+}
+class ReplaceGdprDto { @IsString() gdprDocumentKey!: string; }
+
+@Controller('host-companies')
+@UseGuards(JwtAuthGuard, ModuleAccessGuard)
+export class HostCompaniesController {
+  constructor(private readonly hostCompanies: HostCompaniesService) {}
+
+  @Get()
+  @RequirePermission('RECEPTION', 'VIEW')
+  list() { return this.hostCompanies.list(); }
+
+  @Post('gdpr-upload-url')
+  // CREATE (non MANAGE): anche la reception può aggiungere l'azienda al volo (RF-R06)
+  @RequirePermission('RECEPTION', 'CREATE')
+  gdprUploadUrl() { return this.hostCompanies.createGdprUploadUrl(); }
+
+  @Post()
+  @RequirePermission('RECEPTION', 'CREATE')
+  create(@Body() dto: CreateHostCompanyDto) {
+    return this.hostCompanies.create(dto.name, dto.gdprDocumentKey);
+  }
+
+  @Put(':id/gdpr-document')
+  @RequirePermission('RECEPTION', 'MANAGE')
+  replaceGdpr(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ReplaceGdprDto) {
+    return this.hostCompanies.replaceGdprDocument(id, dto.gdprDocumentKey);
+  }
+}

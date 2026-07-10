@@ -1,0 +1,107 @@
+// backend/src/modules/auth/auth.service.ts
+// Login → access token (15m) + refresh token (30d, secret separato).
+// La risposta include user + branch + matrice permessi del ruolo, così il
+// client popola lo store e useModuleAccess senza chiamate aggiuntive.
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { ModuleKey, PermissionAction, Role } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import type { AuthenticatedUser } from '../../core/auth/authenticated-user.type';
+
+export type PermissionMatrix = Partial<Record<ModuleKey, PermissionAction[]>>;
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
+    private readonly config: ConfigService,
+  ) {}
+
+  async login(email: string, password: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      include: { branch: true },
+    });
+    if (!user || !user.isActive || !(await bcrypt.compare(password, user.passwordHash))) {
+      throw new UnauthorizedException('Credenziali non valide');
+    }
+    return this.buildSession(user.id);
+  }
+
+  async refresh(refreshToken: string) {
+    try {
+      const payload = await this.jwt.verifyAsync<{ sub: string }>(refreshToken, {
+        secret: this.config.getOrThrow('JWT_REFRESH_SECRET'),
+      });
+      return this.buildSession(payload.sub);
+    } catch {
+      throw new UnauthorizedException('Refresh token non valido o scaduto');
+    }
+  }
+
+  async me(authUser: AuthenticatedUser) {
+    return this.buildSession(authUser.id, /* reissueTokens */ false);
+  }
+
+  private async buildSession(userId: string, reissueTokens = true) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      include: { branch: true },
+    });
+    if (!user.isActive) throw new UnauthorizedException('Utenza disattivata');
+
+    const permissions = await this.getPermissionMatrix(user.role);
+
+    const session = {
+      user: {
+        id: user.id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        role: user.role,
+        isSuperAdmin: user.isSuperAdmin,
+        branchId: user.branchId,
+      },
+      branch: {
+        id: user.branch.id,
+        name: user.branch.name,
+        modulesEnabled: user.branch.modulesEnabled,
+      },
+      permissions,
+    };
+
+    if (!reissueTokens) return session;
+
+    const jwtPayload: AuthenticatedUser & { sub: string } = {
+      sub: user.id,
+      id: user.id,
+      role: user.role,
+      branchId: user.branchId,
+      isSuperAdmin: user.isSuperAdmin,
+    };
+    const [accessToken, refreshToken] = await Promise.all([
+      this.jwt.signAsync(jwtPayload, {
+        secret: this.config.getOrThrow('JWT_ACCESS_SECRET'),
+        expiresIn: this.config.get('JWT_ACCESS_TTL') ?? '15m',
+      }),
+      this.jwt.signAsync({ sub: user.id }, {
+        secret: this.config.getOrThrow('JWT_REFRESH_SECRET'),
+        expiresIn: this.config.get('JWT_REFRESH_TTL') ?? '30d',
+      }),
+    ]);
+    return { accessToken, refreshToken, ...session };
+  }
+
+  private async getPermissionMatrix(role: Role): Promise<PermissionMatrix> {
+    const rows = (await this.prisma.rolePermission.findMany({
+      where: { role, allowed: true },
+    })) as { module: ModuleKey; action: PermissionAction }[];
+    const matrix: PermissionMatrix = {};
+    for (const row of rows) {
+      (matrix[row.module] ??= []).push(row.action);
+    }
+    return matrix;
+  }
+}

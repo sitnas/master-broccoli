@@ -1,0 +1,43 @@
+// backend/src/core/permissions/permissions-cache.service.ts
+//
+// ⚠️ Considerazione architetturale — permessi dinamici vs performance:
+// RolePermissions vive a DB (configurabile da UI), ma a 10k utenti non possiamo
+// pagare un round-trip DB per OGNI richiesta autorizzata. Cache in-memory con
+// TTL breve (60s) + invalidazione esplicita quando l'Admin modifica la matrice.
+// Trade-off accettato: una modifica permessi può impiegare fino a 60s a
+// propagarsi su istanze multiple (accettabile per questo dominio).
+import { Injectable } from '@nestjs/common';
+import { ModuleKey, PermissionAction, Role } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+
+const CACHE_TTL_MS = 60_000;
+
+type PermissionSet = Set<string>; // chiave: `${role}:${module}:${action}`
+
+@Injectable()
+export class PermissionsCacheService {
+  private cache: PermissionSet | null = null;
+  private loadedAt = 0;
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  async isAllowed(role: Role, module: ModuleKey, action: PermissionAction): Promise<boolean> {
+    const set = await this.getSet();
+    return set.has(`${role}:${module}:${action}`);
+  }
+
+  /** Da chiamare quando l'Admin salva modifiche alla matrice permessi. */
+  invalidate(): void {
+    this.cache = null;
+  }
+
+  private async getSet(): Promise<PermissionSet> {
+    const fresh = this.cache !== null && Date.now() - this.loadedAt < CACHE_TTL_MS;
+    if (fresh && this.cache) return this.cache;
+
+    const rows = await this.prisma.rolePermission.findMany({ where: { allowed: true } });
+    this.cache = new Set(rows.map((r) => `${r.role}:${r.module}:${r.action}`));
+    this.loadedAt = Date.now();
+    return this.cache;
+  }
+}

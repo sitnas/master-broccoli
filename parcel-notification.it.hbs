@@ -1,0 +1,7 @@
+// backend/src/modules/desks/desks.module.ts
+import { Module } from '@nestjs/common';
+import { DesksController } from './desks.controller';
+import { DeskBookingService } from './desk-booking.service';
+
+@Module({ controllers: [DesksController], providers: [DeskBookingService] })
+export class DesksModule {}

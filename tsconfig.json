@@ -1,0 +1,13 @@
+// backend/src/core/permissions/permissions.module.ts
+import { Global, Module } from '@nestjs/common';
+import { PermissionsCacheService } from './permissions-cache.service';
+import { ModuleAccessGuard } from './module-access.guard';
+import { PermissionsController } from './permissions.controller';
+
+@Global()
+@Module({
+  controllers: [PermissionsController],
+  providers: [PermissionsCacheService, ModuleAccessGuard],
+  exports: [PermissionsCacheService, ModuleAccessGuard],
+})
+export class PermissionsModule {}

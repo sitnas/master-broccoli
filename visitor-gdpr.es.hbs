@@ -1,0 +1,78 @@
+// backend/src/modules/desks/desks.controller.ts
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { IsEnum, IsISO8601, IsUUID } from 'class-validator';
+import { DeskSlot } from '@prisma/client';
+import { DateTime } from 'luxon';
+import { JwtAuthGuard } from '../../core/auth/jwt-auth.guard';
+import { ModuleAccessGuard } from '../../core/permissions/module-access.guard';
+import { RequirePermission } from '../../core/permissions/require-permission.decorator';
+import { CurrentUser } from '../../core/auth/current-user.decorator';
+import type { AuthenticatedUser } from '../../core/auth/authenticated-user.type';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import { DeskBookingService } from './desk-booking.service';
+
+class BookDeskDto {
+  @IsUUID() deskId!: string;
+  @IsISO8601({ strict: true }) bookingDate!: string;
+  @IsEnum(DeskSlot) slot!: DeskSlot;
+}
+
+@Controller('desks')
+@UseGuards(JwtAuthGuard, ModuleAccessGuard)
+export class DesksController {
+  constructor(
+    private readonly bookings: DeskBookingService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  /** Disponibilità settimanale: per ogni scrivania, gli slot occupati per giorno. */
+  @Get('availability')
+  @RequirePermission('DESKS', 'VIEW')
+  async availability(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('weekStart') weekStartIso?: string,
+  ) {
+    const weekStart = (weekStartIso ? DateTime.fromISO(weekStartIso) : DateTime.now())
+      .startOf('week');
+    const weekEnd = weekStart.plus({ days: 6 });
+
+    const [desks, bookings] = await this.prisma.$transaction([
+      this.prisma.desk.findMany({ where: { branchId: user.branchId }, orderBy: { code: 'asc' } }),
+      this.prisma.deskBooking.findMany({
+        where: {
+          branchId: user.branchId,
+          bookingDate: { gte: weekStart.toJSDate(), lte: weekEnd.toJSDate() },
+        },
+        select: { deskId: true, bookingDate: true, slot: true, userId: true, id: true },
+      }),
+    ]);
+
+    return {
+      weekStart: weekStart.toISODate(),
+      desks: desks.map((desk) => ({
+        id: desk.id,
+        code: desk.code,
+        bookings: bookings
+          .filter((b) => b.deskId === desk.id)
+          .map((b) => ({
+            id: b.id,
+            date: DateTime.fromJSDate(b.bookingDate).toISODate(),
+            slot: b.slot,
+            mine: b.userId === user.id,
+          })),
+      })),
+    };
+  }
+
+  @Post('bookings')
+  @RequirePermission('DESKS', 'CREATE')
+  book(@CurrentUser() user: AuthenticatedUser, @Body() dto: BookDeskDto) {
+    return this.bookings.book(user, dto.deskId, dto.bookingDate, dto.slot);
+  }
+
+  @Delete('bookings/:id')
+  @RequirePermission('DESKS', 'DELETE')
+  cancel(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.bookings.cancel(user, id);
+  }
+}

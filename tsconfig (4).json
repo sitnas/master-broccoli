@@ -1,0 +1,104 @@
+// mobile/src/features/parking/ui/ParkingScreen.tsx
+// Prenotazione parcheggi: la finestra rolling è mostrata così com'è calcolata
+// dal backend (gio→mer, Europe/Rome). Il 409 sulla corsa all'ultimo posto è
+// gestito ricaricando la disponibilità — la UI non "spera": ritenta informata.
+import React, { useState } from 'react';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { Screen, EmptyState } from '../../../shared/ui';
+import { useBreakpoint } from '../../../core/theme/useBreakpoint';
+import { useModuleAccess } from '../../access/hooks/useModuleAccess';
+import { ApiError } from '../../../core/api/client';
+import { parkingApi, DayAvailability } from '../api/parking.api';
+import { useParkingAvailability } from '../hooks/useParkingAvailability';
+
+export function ParkingScreen(): React.JSX.Element {
+  const { t, i18n } = useTranslation();
+  const { isPhone } = useBreakpoint();
+  const { can } = useModuleAccess();
+  const { data, loading, error, reload } = useParkingAvailability();
+  const [busyDate, setBusyDate] = useState<string | null>(null);
+
+  const formatDay = (iso: string): string =>
+    new Date(iso).toLocaleDateString(i18n.language, { weekday: 'short', day: 'numeric', month: 'short' });
+
+  const book = async (day: DayAvailability): Promise<void> => {
+    setBusyDate(day.date);
+    try {
+      const result = await parkingApi.book(day.date);
+      Alert.alert('', `${t('parking.booked')} — ${result.spotCode}`);
+    } catch (e) {
+      // 409: qualcun altro ha vinto la corsa, o limite 1/giorno → messaggio dal server
+      Alert.alert('', e instanceof ApiError ? e.message : t('common.retry'));
+    } finally {
+      setBusyDate(null);
+      await reload();
+    }
+  };
+
+  const cancel = async (bookingId: string): Promise<void> => {
+    await parkingApi.cancel(bookingId).catch(() => undefined);
+    await reload();
+  };
+
+  if (loading && !data) return <Screen><Text>{t('common.loading')}</Text></Screen>;
+  if (error || !data) return <Screen><EmptyState message={error ?? ''} /></Screen>;
+
+  return (
+    <Screen>
+      <Text style={styles.title}>{t('parking.title')}</Text>
+      <Text style={styles.window}>
+        {t('parking.windowInfo', { from: formatDay(data.window.from), to: formatDay(data.window.to) })}
+      </Text>
+      <View style={[styles.grid, !isPhone && styles.gridWide]}>
+        {data.days.map((day) => {
+          const mine = day.myBookingId !== null;
+          const full = day.freeSpots <= 0;
+          const past = new Date(day.date) < new Date(new Date().toDateString());
+          return (
+            <View key={day.date} style={[styles.card, !isPhone && styles.cardWide]}>
+              <Text style={styles.cardDay}>{formatDay(day.date)}</Text>
+              <Text style={[styles.cardSpots, full && styles.cardSpotsFull]}>
+                {full ? t('parking.fullDay') : t('parking.freeSpots', { count: day.freeSpots })}
+              </Text>
+              {mine ? (
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => void cancel(day.myBookingId as string)}>
+                  <Text style={styles.cancelLabel}>{t('parking.cancelBooking')}</Text>
+                </TouchableOpacity>
+              ) : (
+                can('PARKING', 'CREATE') && !past && !full && (
+                  <TouchableOpacity
+                    style={[styles.bookBtn, busyDate === day.date && styles.busy]}
+                    disabled={busyDate !== null}
+                    onPress={() => void book(day)}
+                  >
+                    <Text style={styles.bookLabel}>
+                      {busyDate === day.date ? t('common.loading') : t('parking.book')}
+                    </Text>
+                  </TouchableOpacity>
+                )
+              )}
+            </View>
+          );
+        })}
+      </View>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  title: { fontSize: 24, fontWeight: '700', color: '#1a1a1a' },
+  window: { color: '#6a6a6a', fontSize: 14 },
+  grid: { gap: 10 },
+  gridWide: { flexDirection: 'row', flexWrap: 'wrap' },
+  card: { borderWidth: 1, borderColor: '#e2e2e2', borderRadius: 12, padding: 16, gap: 8 },
+  cardWide: { width: '31%', minWidth: 220 },
+  cardDay: { fontSize: 16, fontWeight: '600', color: '#1a1a1a', textTransform: 'capitalize' },
+  cardSpots: { color: '#2a7a3b' },
+  cardSpotsFull: { color: '#b0341f' },
+  bookBtn: { backgroundColor: '#1a1a1a', borderRadius: 8, paddingVertical: 10, alignItems: 'center' },
+  bookLabel: { color: '#ffffff', fontWeight: '600' },
+  cancelBtn: { borderWidth: 1, borderColor: '#b0341f', borderRadius: 8, paddingVertical: 10, alignItems: 'center' },
+  cancelLabel: { color: '#b0341f', fontWeight: '600' },
+  busy: { opacity: 0.5 },
+});

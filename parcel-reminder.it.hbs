@@ -1,0 +1,87 @@
+// backend/src/modules/desks/desk-booking.service.ts
+// Modulo 4 — Desk Booking (RF-D01..D04).
+//
+// ⚠️ Considerazione architetturale — conflitto FULL_DAY vs MORNING/AFTERNOON:
+// UNIQUE(deskId, bookingDate, slot) blocca solo i duplicati ESATTI. Il caso
+// "prenoto FULL_DAY ma esiste già un MORNING" (e viceversa) non è esprimibile
+// con un UNIQUE semplice, quindi: transazione con isolamento SERIALIZABLE +
+// verifica incrociata. Sotto SERIALIZABLE, due transazioni concorrenti che
+// leggono/scrivono le stesse righe non possono committare entrambe: la
+// perdente fallisce con errore di serializzazione (P2034) e viene ritentata.
+import { ConflictException, Injectable, UnprocessableEntityException } from '@nestjs/common';
+import { DeskSlot, Prisma } from '@prisma/client';
+import { DateTime } from 'luxon';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import type { AuthenticatedUser } from '../../core/auth/authenticated-user.type';
+
+const PURGE_DAYS_AFTER_BOOKING_DATE = 7;
+const MAX_SERIALIZATION_RETRIES = 3;
+
+@Injectable()
+export class DeskBookingService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async book(
+    user: AuthenticatedUser,
+    deskId: string,
+    bookingDateIso: string,
+    slot: DeskSlot,
+  ): Promise<{ id: string }> {
+    const bookingDate = DateTime.fromISO(bookingDateIso).toJSDate();
+    const purgeAfter = DateTime.fromISO(bookingDateIso)
+      .plus({ days: PURGE_DAYS_AFTER_BOOKING_DATE })
+      .toJSDate();
+
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.prisma.$transaction(
+          async (tx) => {
+            const existing = await tx.deskBooking.findMany({
+              where: { deskId, bookingDate },
+              select: { slot: true },
+            });
+
+            const conflicts =
+              slot === DeskSlot.FULL_DAY
+                ? existing.length > 0 // giornata intera vs qualunque slot
+                : existing.some((b) => b.slot === DeskSlot.FULL_DAY || b.slot === slot);
+
+            if (conflicts) {
+              throw new ConflictException(
+                `La scrivania non è disponibile per lo slot ${slot} del ${bookingDateIso}`,
+              );
+            }
+
+            const booking = await tx.deskBooking.create({
+              data: { deskId, userId: user.id, branchId: user.branchId, bookingDate, slot, purgeAfter },
+            });
+            return { id: booking.id };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError) {
+          if (error.code === 'P2002') {
+            const target = (error.meta?.target as string[] | undefined) ?? [];
+            throw new ConflictException(
+              target.includes('userId')
+                ? `Hai già una prenotazione scrivania per il ${bookingDateIso} (max 1 al giorno)`
+                : 'Slot appena prenotato da un altro utente: riprova',
+            );
+          }
+          // P2034: fallimento di serializzazione → ritenta (bounded).
+          if (error.code === 'P2034' && attempt < MAX_SERIALIZATION_RETRIES) continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  async cancel(user: AuthenticatedUser, bookingId: string): Promise<void> {
+    const booking = await this.prisma.deskBooking.findFirst({
+      where: { id: bookingId, userId: user.id },
+    });
+    if (!booking) throw new UnprocessableEntityException('Prenotazione inesistente o non tua');
+    await this.prisma.deskBooking.delete({ where: { id: bookingId } });
+  }
+}

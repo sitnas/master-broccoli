@@ -1,0 +1,24 @@
+// mobile/src/shared/ui/Screen.tsx
+// Contenitore standard: safe area + padding adattivo al breakpoint.
+import React from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useBreakpoint } from '../../core/theme/useBreakpoint';
+
+interface Props { children: React.ReactNode; scroll?: boolean }
+
+export function Screen({ children, scroll = true }: Props): React.JSX.Element {
+  const { isKiosk } = useBreakpoint();
+  const padding = isKiosk ? 32 : 20;
+  const content = <View style={[styles.inner, { padding }]}>{children}</View>;
+  return (
+    <SafeAreaView style={styles.safe}>
+      {scroll ? <ScrollView>{content}</ScrollView> : content}
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#ffffff' },
+  inner: { flex: 1, gap: 16 },
+});

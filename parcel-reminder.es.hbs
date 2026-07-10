@@ -1,0 +1,26 @@
+// backend/src/modules/auth/jwt.strategy.ts
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import type { AuthenticatedUser } from '../../core/auth/authenticated-user.type';
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
+  constructor(config: ConfigService) {
+    super({
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      secretOrKey: config.getOrThrow<string>('JWT_ACCESS_SECRET'),
+    });
+  }
+
+  /** Il payload firmato diventa request.user (nessuna query DB per richiesta). */
+  validate(payload: AuthenticatedUser & { sub: string }): AuthenticatedUser {
+    return {
+      id: payload.sub,
+      role: payload.role,
+      branchId: payload.branchId,
+      isSuperAdmin: payload.isSuperAdmin,
+    };
+  }
+}

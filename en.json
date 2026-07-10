@@ -1,0 +1,4 @@
+// mobile/src/shared/ui/index.ts — componenti UI condivisi (nessuna logica di dominio)
+export { Button } from './Button';
+export { Screen } from './Screen';
+export { EmptyState } from './EmptyState';
